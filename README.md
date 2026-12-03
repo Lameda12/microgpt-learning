@@ -66,15 +66,29 @@ What!
 ```bash
 python bench.py --label baseline --lr-schedule constant --warmup-iters 0 --grad-clip 0
 python bench.py --label my-idea --n-embd 128      # any training flag works; results in bench/my-idea.json
+python bench.py --label mr --optimizer muon --pos rope --test-frac 0.05   # also reports held-out test loss
 ```
+
+Architecture/optimizer flags: `--optimizer {adamw,muon}`, `--muon-lr`, `--pos {learned,rope}`, `--norm {layer,rms}`, `--qk-norm`, `--mlp-act {relu,relu2}`. GPU flags: `--dtype bf16`, `--compile`. `--test-frac` holds out the end of the training text as a test split: tune on val, report test once.
+
+**GPU runs:** open [`colab_gpu_bench.ipynb`](colab_gpu_bench.ipynb) in Colab (A100 or L4). It confirms the table above with 5 seeds, then repeats the race on a 10.7M-param model with bf16 + `torch.compile`, and pushes `bench/*.json` to a `gpu-results` branch.
 
 | Config | Final val loss (1000 steps) | Steps to reach 2.036 | Train time to 2.036 (CPU) |
 |---|---|---|---|
 | Original script (before refactor) | 2.066 ± 0.011 | n/a | n/a |
 | Baseline: original hyperparams (lr 1e-3, constant) | 2.036 ± 0.007 | ~1000 | 31.6s |
-| **Current defaults:** lr 1e-2, 100-step warmup, cosine decay | **1.774 ± 0.008** | **392 (61% fewer)** | **12.4s** |
+| Current defaults: lr 1e-2, 100-step warmup, cosine decay | 1.774 ± 0.008 | 392 (61% fewer) | 12.4s |
+| + Muon optimizer (`--optimizer muon`) | 1.697 ± 0.006 | 283 (72% fewer) | 10.6s |
+| + RoPE (`--pos rope`) | 1.703 ± 0.004 | 217 (78% fewer) | 8.0s |
+| **+ Muon + RoPE** | **1.644 ± 0.007** | **200 (80% fewer)** | **8.8s** |
+| + Muon + RoPE + RMSNorm + QK-norm + ReLU² | 1.672 ± 0.012 | 200 (80% fewer) | 10.0s |
 
-Measured on a 4-core CPU, seeds 1337 to 1339. Two findings worth knowing:
+Measured on a 4-core CPU, seeds 1337 to 1339 (the Muon/RoPE rows on a 2-core CPU, so compare their steps, not their seconds). Steps are resolved to the 25-step eval interval. Findings worth knowing:
+
+* **Muon** ([Keller Jordan](https://github.com/KellerJordan/Muon), [arXiv 2502.16982](https://arxiv.org/abs/2502.16982)) orthogonalizes each hidden weight matrix's update with 5 Newton-Schulz steps. It runs on the attention/MLP matrices only; embeddings, `lm_head`, biases and norms stay on AdamW. Each step costs ~20% more on CPU, but it still wins on time to target.
+* **RoPE** ([arXiv 2104.09864](https://arxiv.org/abs/2104.09864)) replaces the learned position table with rotations inside attention, which also drops 4K parameters.
+* The two stack: together they beat either alone by ~0.05 val loss.
+* **The rest of the speedrun stack hurt here.** RMSNorm, QK-norm and squared ReLU all help in the 124M-param nanoGPT speedrun, but at 207K params and 1000 steps they cost 0.03 val loss. Tricks don't automatically transfer across scale; that's what `colab_gpu_bench.ipynb` tests on a 10.7M model.
 
 * The original attention scaled scores by `1/sqrt(n_embd)` instead of `1/sqrt(head_size)`, which is a known bug in the lecture version. Fixing it (the fused kernel does it correctly) is the 2.066 → 2.036 gap.
 * Just adding cosine decay at the original lr 1e-3 made things **worse** (2.18): a 200K-parameter model at 1000 steps is undertrained, and decaying an already-small LR starves it. The win came from raising the peak LR 10x *and* decaying it. Gradient clipping at 1.0 never triggered at this scale; it stays on as a safety net.

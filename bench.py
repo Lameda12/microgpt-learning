@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from dataclasses import asdict
@@ -56,7 +57,7 @@ def main() -> int:
             return 1
         target = json.loads(baseline_path.read_text())['summary']['final_val_mean']
 
-    data = prepare_data()
+    data = prepare_data(test_frac=args.test_frac)
     runs = []
     for seed in args.seeds:
         args.seed = seed
@@ -80,7 +81,10 @@ def main() -> int:
         'seeds_reaching_target': len(reached),
         'steps_to_target_mean': statistics.fmean(s for s, _ in reached) if reached else None,
         'time_to_target_mean': statistics.fmean(t for _, t in reached) if reached else None,
+        'final_val_bpc': mean_std(finals)[0] / math.log(2),  # bits per character
     }
+    if all('test' in r['history'] for r in runs):
+        summary['test_mean'] = statistics.fmean(r['history']['test'] for r in runs)
     mc, tc = configs_from_args(args)
     out = {'label': args.label, 'model_config': asdict(mc), 'train_config': asdict(tc),
            'summary': summary, 'runs': runs}
@@ -90,7 +94,9 @@ def main() -> int:
 
     s = summary
     print(f"\n{args.label}: final val {s['final_val_mean']:.4f} ± {s['final_val_std']:.4f} "
-          f"over {len(runs)} seeds | target {target:.4f}")
+          f"over {len(runs)} seeds ({s['final_val_bpc']:.3f} bpc) | target {target:.4f}")
+    if 'test_mean' in s:
+        print(f"  held-out test loss {s['test_mean']:.4f}")
     if reached:
         print(f"  reached target in {s['steps_to_target_mean']:.0f} steps / {s['time_to_target_mean']:.1f}s "
               f"({len(reached)}/{len(runs)} seeds)")
